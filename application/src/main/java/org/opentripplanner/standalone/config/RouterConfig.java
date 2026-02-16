@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.MissingNode;
 import java.io.Serializable;
 import java.util.List;
+import javax.annotation.Nullable;
 import org.opentripplanner.apis.gtfs.GtfsApiParameters;
 import org.opentripplanner.ext.flex.FlexParameters;
 import org.opentripplanner.ext.ojp.config.OjpApiConfig;
@@ -15,6 +16,7 @@ import org.opentripplanner.ext.ojp.config.TriasApiConfig;
 import org.opentripplanner.ext.ojp.parameters.OjpApiParameters;
 import org.opentripplanner.ext.ojp.parameters.TriasApiParameters;
 import org.opentripplanner.ext.ridehailing.RideHailingServiceParameters;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorConfig;
 import org.opentripplanner.routing.api.request.RouteRequest;
 import org.opentripplanner.standalone.config.framework.json.NodeAdapter;
 import org.opentripplanner.standalone.config.routerconfig.RideHailingServicesConfig;
@@ -59,6 +61,9 @@ public class RouterConfig implements Serializable {
   private final TriasApiParameters triasApiParameters;
   private final OjpApiParameters ojpApiParameters;
 
+  @Nullable
+  private final ExternalRaptorConfig externalRaptorConfig;
+
   public RouterConfig(JsonNode node, String source, boolean logUnusedParams) {
     this(new NodeAdapter(node, source), logUnusedParams);
   }
@@ -88,6 +93,7 @@ public class RouterConfig implements Serializable {
     this.triasApiParameters = TriasApiConfig.mapParameters("triasApi", root);
     this.ojpApiParameters = OjpApiConfig.mapParameters("ojpApi", root);
     this.flexConfig = new FlexConfig(root, "flex");
+    this.externalRaptorConfig = parseExternalRaptorConfig(root);
 
     if (logUnusedParams && LOG.isWarnEnabled()) {
       root.logAllWarnings(LOG::warn);
@@ -178,10 +184,33 @@ public class RouterConfig implements Serializable {
     return root.toPrettyString();
   }
 
+  @Nullable
+  public ExternalRaptorConfig externalRaptorConfig() {
+    return externalRaptorConfig;
+  }
+
   /**
    * Checks if any unknown or invalid parameters were encountered while loading the configuration.
    */
   public boolean hasUnknownParameters() {
     return root.hasUnknownParameters();
+  }
+
+  @Nullable
+  private static ExternalRaptorConfig parseExternalRaptorConfig(NodeAdapter root) {
+    if (!root.exist("externalRaptor")) {
+      return null;
+    }
+    var node = root.rawNode().get("externalRaptor");
+    if (node == null || node.isMissingNode()) {
+      return null;
+    }
+    boolean enabled = node.has("enabled") && node.get("enabled").asBoolean(false);
+    String binaryPath = node.has("binaryPath") ? node.get("binaryPath").asText("") : "";
+    String dataPath = node.has("dataPath") ? node.get("dataPath").asText("") : "";
+    String feedId = node.has("feedId") ? node.get("feedId").asText("RB") : "RB";
+    long timeoutMillis = node.has("timeoutMillis") ? node.get("timeoutMillis").asLong(10_000L) : 10_000L;
+
+    return new ExternalRaptorConfig(enabled, binaryPath, dataPath, feedId, timeoutMillis);
   }
 }

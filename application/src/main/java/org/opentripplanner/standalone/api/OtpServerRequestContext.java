@@ -21,6 +21,8 @@ import org.opentripplanner.ext.stopconsolidation.StopConsolidationService;
 import org.opentripplanner.framework.application.OTPFeature;
 import org.opentripplanner.raptor.api.request.RaptorTuningParameters;
 import org.opentripplanner.raptor.configure.RaptorConfig;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorConfig;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorRouter;
 import org.opentripplanner.routing.algorithm.filterchain.framework.spi.ItineraryDecorator;
 import org.opentripplanner.routing.algorithm.raptoradapter.transit.TransitTuningParameters;
 import org.opentripplanner.routing.algorithm.raptoradapter.transit.TripSchedule;
@@ -200,4 +202,20 @@ public interface OtpServerRequestContext {
   VertexLinker vertexLinker();
 
   LinkingContextFactory linkingContextFactory();
+
+  /**
+   * Returns the external raptor router if configured, or null if using the built-in raptor.
+   */
+  @Nullable
+  default ExternalRaptorRouter externalRaptorRouter() {
+    return null;
+  }
+
+  /**
+   * Returns the external raptor configuration if configured, or null.
+   */
+  @Nullable
+  default ExternalRaptorConfig externalRaptorConfig() {
+    return null;
+  }
 }

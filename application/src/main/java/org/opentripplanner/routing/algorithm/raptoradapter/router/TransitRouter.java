@@ -5,6 +5,8 @@ import static org.opentripplanner.routing.algorithm.raptoradapter.router.street.
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -23,6 +25,10 @@ import org.opentripplanner.raptor.api.path.RaptorPath;
 import org.opentripplanner.raptor.api.response.RaptorResponse;
 import org.opentripplanner.raptor.spi.ExtraMcRouterSearch;
 import org.opentripplanner.routing.algorithm.mapping.RaptorPathToItineraryMapper;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorConfig;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorException;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorResponseMapper;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorRouter;
 import org.opentripplanner.routing.algorithm.raptoradapter.router.street.AccessEgressPenaltyDecorator;
 import org.opentripplanner.routing.algorithm.raptoradapter.router.street.AccessEgressRouter;
 import org.opentripplanner.routing.algorithm.raptoradapter.router.street.AccessEgressType;
@@ -54,6 +60,10 @@ import org.opentripplanner.transit.model.site.StopLocation;
 
 public class TransitRouter {
 
+  private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(
+    TransitRouter.class
+  );
+
   public static final int NOT_SET = -1;
 
   private final RouteRequest request;
@@ -66,6 +76,12 @@ public class TransitRouter {
   private final LinkingContext linkingContext;
   private final AccessEgressRouter accessEgressRouter;
 
+  @Nullable
+  private final ExternalRaptorRouter externalRaptorRouter;
+
+  @Nullable
+  private final ExternalRaptorConfig externalRaptorConfig;
+
   private TransitRouter(
     RouteRequest request,
     OtpServerRequestContext serverContext,
@@ -73,7 +89,9 @@ public class TransitRouter {
     ZonedDateTime transitSearchTimeZero,
     AdditionalSearchDays additionalSearchDays,
     DebugTimingAggregator debugTimingAggregator,
-    LinkingContext linkingContext
+    LinkingContext linkingContext,
+    @Nullable ExternalRaptorRouter externalRaptorRouter,
+    @Nullable ExternalRaptorConfig externalRaptorConfig
   ) {
     this.request = request;
     this.serverContext = serverContext;
@@ -86,6 +104,8 @@ public class TransitRouter {
     this.accessEgressRouter = new AccessEgressRouter(
       new TransitServiceResolver(serverContext.transitService())
     );
+    this.externalRaptorRouter = externalRaptorRouter;
+    this.externalRaptorConfig = externalRaptorConfig;
   }
 
   public static TransitRouterResult route(
@@ -97,6 +117,30 @@ public class TransitRouter {
     DebugTimingAggregator debugTimingAggregator,
     LinkingContext linkingContext
   ) {
+    return route(
+      request,
+      serverContext,
+      priorityGroupConfigurator,
+      transitSearchTimeZero,
+      additionalSearchDays,
+      debugTimingAggregator,
+      linkingContext,
+      null,
+      null
+    );
+  }
+
+  public static TransitRouterResult route(
+    RouteRequest request,
+    OtpServerRequestContext serverContext,
+    TransitGroupPriorityService priorityGroupConfigurator,
+    ZonedDateTime transitSearchTimeZero,
+    AdditionalSearchDays additionalSearchDays,
+    DebugTimingAggregator debugTimingAggregator,
+    LinkingContext linkingContext,
+    @Nullable ExternalRaptorRouter externalRaptorRouter,
+    @Nullable ExternalRaptorConfig externalRaptorConfig
+  ) {
     TransitRouter transitRouter = new TransitRouter(
       request,
       serverContext,
@@ -104,7 +148,9 @@ public class TransitRouter {
       transitSearchTimeZero,
       additionalSearchDays,
       debugTimingAggregator,
-      linkingContext
+      linkingContext,
+      externalRaptorRouter,
+      externalRaptorConfig
     );
 
     return transitRouter.route();
@@ -119,6 +165,15 @@ public class TransitRouter {
       throw new RoutingValidationException(
         List.of(new RoutingError(RoutingErrorCode.OUTSIDE_SERVICE_PERIOD, InputField.DATE_TIME))
       );
+    }
+
+    // Try external raptor first if configured and applicable
+    if (shouldUseExternalRaptor()) {
+      var externalResult = tryExternalRaptorRoute();
+      if (externalResult != null) {
+        return externalResult;
+      }
+      // Fall through to built-in raptor if external failed
     }
 
     var raptorTransitData = request.preferences().transit().ignoreRealtimeUpdates()
@@ -218,6 +273,78 @@ public class TransitRouter {
     debugTimingAggregator.finishedItineraryCreation();
 
     return new TransitRouterResult(itineraries, transitResponse.requestUsed().searchParams());
+  }
+
+  /**
+   * Check if external raptor should be used for this request. External raptor is used when:
+   * 1. An external raptor router is configured
+   * 2. Both from and to have stop IDs (not just coordinates)
+   * 3. The stop IDs are NSR:StopPlace format (the external engine works with stop places)
+   */
+  private boolean shouldUseExternalRaptor() {
+    if (externalRaptorRouter == null || externalRaptorConfig == null) {
+      return false;
+    }
+    var fromStopId = request.from().stopId;
+    var toStopId = request.to().stopId;
+    return fromStopId != null && toStopId != null;
+  }
+
+  /**
+   * Attempt to route using the external raptor engine. Returns null if the external engine
+   * fails or cannot handle this request, allowing fallback to the built-in raptor.
+   */
+  @Nullable
+  private TransitRouterResult tryExternalRaptorRoute() {
+    try {
+      var fromStopId = request.from().stopId;
+      var toStopId = request.to().stopId;
+
+      // Use the NSR ID part (e.g. "NSR:StopPlace:59872") from the FeedScopedId
+      String fromNsrId = fromStopId.getId();
+      String toNsrId = toStopId.getId();
+
+      ZonedDateTime dateTime = transitSearchTimeZero;
+      LocalDate date = dateTime.toLocalDate();
+      LocalTime time = request.dateTime().atZone(dateTime.getZone()).toLocalTime();
+
+      LOG.info(
+        "Routing via external raptor: {} -> {} at {} {}",
+        fromNsrId,
+        toNsrId,
+        date,
+        time
+      );
+
+      var journeys = externalRaptorRouter.route(fromNsrId, toNsrId, date, time);
+
+      if (journeys.isEmpty()) {
+        LOG.info("External raptor returned no results, falling back to built-in raptor");
+        return null;
+      }
+
+      var responseMapper = new ExternalRaptorResponseMapper(
+        serverContext.transitService(),
+        externalRaptorConfig.feedId(),
+        serverContext.transitService().getTimeZone()
+      );
+
+      List<Itinerary> itineraries = responseMapper.mapJourneys(journeys, date);
+
+      LOG.info(
+        "External raptor returned {} journeys, mapped to {} itineraries",
+        journeys.size(),
+        itineraries.size()
+      );
+
+      debugTimingAggregator.finishedRaptorSearch();
+      debugTimingAggregator.finishedItineraryCreation();
+
+      return new TransitRouterResult(itineraries, null);
+    } catch (ExternalRaptorException e) {
+      LOG.warn("External raptor failed, falling back to built-in raptor: {}", e.getMessage());
+      return null;
+    }
   }
 
   private AccessEgresses fetchAccessEgresses() {

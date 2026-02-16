@@ -20,6 +20,8 @@ import org.opentripplanner.ext.sorlandsbanen.SorlandsbanenNorwayService;
 import org.opentripplanner.ext.stopconsolidation.StopConsolidationService;
 import org.opentripplanner.raptor.api.request.RaptorTuningParameters;
 import org.opentripplanner.raptor.configure.RaptorConfig;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorConfig;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorRouter;
 import org.opentripplanner.routing.algorithm.filterchain.framework.spi.ItineraryDecorator;
 import org.opentripplanner.routing.algorithm.raptoradapter.transit.TransitTuningParameters;
 import org.opentripplanner.routing.algorithm.raptoradapter.transit.TripSchedule;
@@ -111,6 +113,14 @@ public class DefaultServerRequestContext implements OtpServerRequestContext {
   private final TransmodelAPIParameters transmodelAPIParameters;
 
   private final VertexLinker vertexLinker;
+
+  /* External raptor (PoC - set after construction) */
+
+  @Nullable
+  private ExternalRaptorRouter externalRaptorRouter;
+
+  @Nullable
+  private ExternalRaptorConfig externalRaptorConfig;
 
   /* Lazy initialized fields */
 
@@ -377,5 +387,27 @@ public class DefaultServerRequestContext implements OtpServerRequestContext {
   @Override
   public LinkingContextFactory linkingContextFactory() {
     return linkingContextFactory;
+  }
+
+  @Nullable
+  @Override
+  public ExternalRaptorRouter externalRaptorRouter() {
+    return externalRaptorRouter;
+  }
+
+  @Nullable
+  @Override
+  public ExternalRaptorConfig externalRaptorConfig() {
+    return externalRaptorConfig;
+  }
+
+  /**
+   * Set the external raptor router and config. Call this after construction to enable
+   * external raptor routing. This is a PoC approach - in production, this should be
+   * injected via the constructor/DI.
+   */
+  public void setExternalRaptor(ExternalRaptorRouter router, ExternalRaptorConfig config) {
+    this.externalRaptorRouter = router;
+    this.externalRaptorConfig = config;
   }
 }

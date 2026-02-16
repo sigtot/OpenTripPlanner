@@ -28,6 +28,9 @@ import org.opentripplanner.service.vehicleparking.VehicleParkingRepository;
 import org.opentripplanner.service.vehicleparking.VehicleParkingService;
 import org.opentripplanner.service.vehiclerental.VehicleRentalRepository;
 import org.opentripplanner.service.worldenvelope.WorldEnvelopeRepository;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.CliExternalRaptorRouter;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorConfig;
+import org.opentripplanner.routing.algorithm.raptoradapter.router.externalraptor.ExternalRaptorRouter;
 import org.opentripplanner.standalone.api.OtpServerRequestContext;
 import org.opentripplanner.standalone.config.BuildConfig;
 import org.opentripplanner.standalone.config.CommandLineParameters;
@@ -35,6 +38,7 @@ import org.opentripplanner.standalone.config.ConfigModel;
 import org.opentripplanner.standalone.config.DebugUiConfig;
 import org.opentripplanner.standalone.config.OtpConfig;
 import org.opentripplanner.standalone.config.RouterConfig;
+import org.opentripplanner.standalone.server.DefaultServerRequestContext;
 import org.opentripplanner.standalone.server.GrizzlyServer;
 import org.opentripplanner.standalone.server.OTPWebApplication;
 import org.opentripplanner.street.StreetRepository;
@@ -76,6 +80,12 @@ public class ConstructApplication {
    */
   private final OsmInfoGraphBuildRepository osmInfoGraphBuildRepository;
   private final ConstructApplicationFactory factory;
+
+  @Nullable
+  private ExternalRaptorRouter externalRaptorRouter;
+
+  @Nullable
+  private ExternalRaptorConfig externalRaptorConfig;
 
   /**
    * Create a new OTP configuration instance for a given directory.
@@ -191,6 +201,7 @@ public class ConstructApplication {
   private void setupTransitRoutingServer() {
     enableRequestTraceLogging();
     createMetricsLogging();
+    initializeExternalRaptor();
 
     createRaptorTransitData(
       timetableRepository(),
@@ -369,7 +380,28 @@ public class ConstructApplication {
   }
 
   private OtpServerRequestContext createServerContext() {
-    return factory.createServerContext();
+    var context = factory.createServerContext();
+    if (
+      externalRaptorRouter != null &&
+      externalRaptorConfig != null &&
+      context instanceof DefaultServerRequestContext defaultContext
+    ) {
+      defaultContext.setExternalRaptor(externalRaptorRouter, externalRaptorConfig);
+    }
+    return context;
+  }
+
+  private void initializeExternalRaptor() {
+    var config = routerConfig().externalRaptorConfig();
+    if (config != null && config.enabled()) {
+      LOG.info(
+        "External raptor enabled: binary={}, data={}",
+        config.binaryPath(),
+        config.dataPath()
+      );
+      this.externalRaptorConfig = config;
+      this.externalRaptorRouter = new CliExternalRaptorRouter(config);
+    }
   }
 
   private void enableRequestTraceLogging() {
