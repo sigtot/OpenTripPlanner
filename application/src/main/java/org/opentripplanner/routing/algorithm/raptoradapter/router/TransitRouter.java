@@ -276,18 +276,14 @@ public class TransitRouter {
   }
 
   /**
-   * Check if external raptor should be used for this request. External raptor is used when:
-   * 1. An external raptor router is configured
-   * 2. Both from and to have stop IDs (not just coordinates)
-   * 3. The stop IDs are NSR:StopPlace format (the external engine works with stop places)
+   * Check if external raptor should be used for this request. External raptor is used when
+   * configured and the request has valid from/to locations (either stop IDs or coordinates).
    */
   private boolean shouldUseExternalRaptor() {
     if (externalRaptorRouter == null || externalRaptorConfig == null) {
       return false;
     }
-    var fromStopId = request.from().stopId;
-    var toStopId = request.to().stopId;
-    return fromStopId != null && toStopId != null;
+    return request.from().isSpecified() && request.to().isSpecified();
   }
 
   /**
@@ -300,9 +296,15 @@ public class TransitRouter {
       var fromStopId = request.from().stopId;
       var toStopId = request.to().stopId;
 
-      // Use the NSR ID part (e.g. "NSR:StopPlace:59872") from the FeedScopedId
-      String fromNsrId = fromStopId.getId();
-      String toNsrId = toStopId.getId();
+      // Resolve coordinates for the external engine.
+      // If request has stop IDs, resolve them to coordinates via transit service.
+      // If request has only lat/lon, use those directly.
+      String fromCoord = fromStopId != null
+        ? resolveStopCoordinate(fromStopId)
+        : request.from().lat + "," + request.from().lng;
+      String toCoord = toStopId != null
+        ? resolveStopCoordinate(toStopId)
+        : request.to().lat + "," + request.to().lng;
 
       ZonedDateTime dateTime = transitSearchTimeZero;
       LocalDate date = dateTime.toLocalDate();
@@ -310,13 +312,20 @@ public class TransitRouter {
 
       LOG.info(
         "Routing via external raptor: {} -> {} at {} {}",
-        fromNsrId,
-        toNsrId,
+        fromCoord,
+        toCoord,
         date,
         time
       );
 
-      var journeys = externalRaptorRouter.route(fromNsrId, toNsrId, date, time);
+      var journeys = externalRaptorRouter.route(
+        null,
+        fromCoord,
+        null,
+        toCoord,
+        date,
+        time
+      );
 
       if (journeys.isEmpty()) {
         LOG.info("External raptor returned no results, falling back to built-in raptor");
@@ -345,6 +354,24 @@ public class TransitRouter {
       LOG.warn("External raptor failed, falling back to built-in raptor: {}", e.getMessage());
       return null;
     }
+  }
+
+  /**
+   * Resolve a FeedScopedId to a "lat,lon" coordinate string for the external raptor engine.
+   * Tries the stop location first, then falls back to any group (Station/MultiModalStation).
+   */
+  private String resolveStopCoordinate(FeedScopedId stopId) {
+    var transitService = serverContext.transitService();
+    var stop = transitService.getStopLocation(stopId);
+    if (stop != null) {
+      return stop.getLat() + "," + stop.getLon();
+    }
+    var group = transitService.getStopLocationsGroup(stopId);
+    if (group != null) {
+      var coord = group.getCoordinate();
+      return coord.latitude() + "," + coord.longitude();
+    }
+    return null;
   }
 
   private AccessEgresses fetchAccessEgresses() {

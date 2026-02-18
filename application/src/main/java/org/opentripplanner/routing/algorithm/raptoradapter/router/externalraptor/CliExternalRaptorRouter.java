@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,8 +18,13 @@ import org.slf4j.LoggerFactory;
  * <p>
  * The external binary is expected to accept arguments like:
  * <pre>
- *   raptor-planner --data raptor.bin --from "NSR:StopPlace:59872" \
- *     --to "NSR:StopPlace:6503" --date 2026-02-16 --time 14:00
+ *   raptor-planner --data raptor.bin --from "NSR:Quay:7203" \
+ *     --to "NSR:Quay:8027" --date 2026-02-16 --time 14:00
+ * </pre>
+ * or with coordinates:
+ * <pre>
+ *   raptor-planner --data raptor.bin --from-coord "59.911,10.753" \
+ *     --to-coord "59.930,10.714" --date 2026-02-16 --time 14:00
  * </pre>
  * and write JSON results to stdout with diagnostic messages on stderr.
  */
@@ -41,24 +47,38 @@ public class CliExternalRaptorRouter implements ExternalRaptorRouter {
 
   @Override
   public List<ExternalJourney> route(
-    String fromStopId,
-    String toStopId,
+    @Nullable String fromStopId,
+    @Nullable String fromCoord,
+    @Nullable String toStopId,
+    @Nullable String toCoord,
     LocalDate date,
     LocalTime time
   ) throws ExternalRaptorException {
-    List<String> command = List.of(
-      binaryPath,
-      "--data",
-      dataPath,
-      "--from",
-      fromStopId,
-      "--to",
-      toStopId,
-      "--date",
-      date.format(DATE_FMT),
-      "--time",
-      time.format(TIME_FMT)
-    );
+    List<String> command = new ArrayList<>();
+    command.add(binaryPath);
+    command.add("--data");
+    command.add(dataPath);
+
+    if (fromStopId != null) {
+      command.add("--from");
+      command.add(fromStopId);
+    } else if (fromCoord != null) {
+      command.add("--from-coord");
+      command.add(fromCoord);
+    }
+
+    if (toStopId != null) {
+      command.add("--to");
+      command.add(toStopId);
+    } else if (toCoord != null) {
+      command.add("--to-coord");
+      command.add(toCoord);
+    }
+
+    command.add("--date");
+    command.add(date.format(DATE_FMT));
+    command.add("--time");
+    command.add(time.format(TIME_FMT));
 
     LOG.info("Calling external raptor: {}", String.join(" ", command));
     long startTime = System.currentTimeMillis();
@@ -104,7 +124,10 @@ public class CliExternalRaptorRouter implements ExternalRaptorRouter {
       LOG.info("External raptor completed in {}ms", elapsed);
       return parseResult(stdout);
     } catch (IOException e) {
-      throw new ExternalRaptorException("Failed to execute external raptor: " + e.getMessage(), e);
+      throw new ExternalRaptorException(
+        "Failed to execute external raptor: " + e.getMessage(),
+        e
+      );
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new ExternalRaptorException("External raptor interrupted", e);

@@ -10,6 +10,7 @@ import java.util.List;
 import javax.annotation.Nullable;
 import org.opentripplanner.core.model.i18n.NonLocalizedString;
 import org.opentripplanner.core.model.id.FeedScopedId;
+import org.opentripplanner.framework.model.Cost;
 import org.opentripplanner.model.plan.Itinerary;
 import org.opentripplanner.model.plan.Leg;
 import org.opentripplanner.model.plan.Place;
@@ -71,7 +72,7 @@ public class ExternalRaptorResponseMapper {
     if (legs.isEmpty()) {
       return null;
     }
-    return Itinerary.ofScheduledTransit(legs).build();
+    return Itinerary.ofScheduledTransit(legs).withGeneralizedCost(Cost.ZERO).build();
   }
 
   @Nullable
@@ -126,7 +127,7 @@ public class ExternalRaptorResponseMapper {
       return null;
     }
 
-    return new ExternalTransitLeg(from, to, startTime, endTime, externalLeg.lineId());
+    return new ExternalTransitLeg(from, to, startTime, endTime, externalLeg.lineId(), feedId);
   }
 
   private Place resolvePlace(String stopId, String stopName) {
@@ -139,12 +140,24 @@ public class ExternalRaptorResponseMapper {
   }
 
   @Nullable
-  private StopLocation resolveStop(String nsrId) {
-    FeedScopedId feedScopedId = new FeedScopedId(feedId, nsrId);
-    StopLocation stop = transitService.getStopLocation(feedScopedId);
-    if (stop == null) {
-      LOG.debug("Could not resolve stop {} in OTP transit service", nsrId);
+  private StopLocation resolveStop(String stopId) {
+    // Try the ID as-is first (works for NSR:Quay:X and NSR:StopPlace:X)
+    StopLocation stop = transitService.getStopLocation(new FeedScopedId(feedId, stopId));
+    if (stop != null) {
+      return stop;
     }
+
+    // The external engine may return provider SSP IDs like "RUT:ScheduledStopPoint:7203".
+    // Try extracting the numeric part and looking up as NSR:Quay:X.
+    if (stopId.contains("ScheduledStopPoint:")) {
+      String numericPart = stopId.substring(stopId.lastIndexOf(':') + 1);
+      stop = transitService.getStopLocation(new FeedScopedId(feedId, "NSR:Quay:" + numericPart));
+      if (stop != null) {
+        return stop;
+      }
+    }
+
+    LOG.debug("Could not resolve stop {} in OTP transit service", stopId);
     return stop;
   }
 
